@@ -391,6 +391,13 @@ def _safe_copy_db(
         # connection's default timeout before each callback.
         conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=0.0)
         backup_conn = sqlite3.connect(str(dst))
+        if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+            # Pin one WAL read view before incremental backup steps. Otherwise
+            # each concurrent commit can restart the copy, so a busy multi-GB
+            # state database may never finish. WAL writers remain unblocked;
+            # closing the source connection releases the snapshot afterward.
+            conn.execute("BEGIN")
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
         busy_deadline = time.monotonic() + max(0.0, timeout_seconds)
 
         def _check_backup_progress(status: int, _remaining: int, _total: int) -> None:
