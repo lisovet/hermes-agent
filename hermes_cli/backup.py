@@ -1755,7 +1755,9 @@ def restore_quick_snapshot(
     """Restore state from a quick snapshot.
 
     Overwrites current state files with the snapshot's copies.
-    Returns True if at least one file was restored.
+    Returns True only if every listed file was restored and the snapshot
+    was nonempty. A partial restore returns False so callers cannot
+    report success while a database or other state file is missing.
     """
     home = hermes_home or get_hermes_home()
     root = _quick_snapshot_root(home)
@@ -1786,6 +1788,7 @@ def restore_quick_snapshot(
         meta = json.load(f)
 
     restored = 0
+    failed = 0
     for rel in meta.get("files", {}):
         # Security: reject absolute paths and traversals in manifest entries
         src = snap_dir / rel
@@ -1793,6 +1796,7 @@ def restore_quick_snapshot(
             src.resolve().relative_to(snap_dir.resolve())
         except ValueError:
             logger.error("Manifest path traversal blocked: %s", rel)
+            failed += 1
             continue
 
         dst = home / rel
@@ -1800,9 +1804,12 @@ def restore_quick_snapshot(
             dst.resolve().relative_to(home.resolve())
         except ValueError:
             logger.error("Manifest path traversal blocked: %s", rel)
+            failed += 1
             continue
 
         if not src.exists():
+            logger.error("Snapshot file missing: %s", rel)
+            failed += 1
             continue
 
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1813,15 +1820,18 @@ def restore_quick_snapshot(
                 # (gateway, dashboard, another CLI session) see the
                 # restored data instead of continuing to serve stale
                 # cached pages from a replaced inode (issue #65942).
-                _safe_restore_db(src, dst)
+                if not _safe_restore_db(src, dst):
+                    failed += 1
+                    continue
             else:
                 shutil.copy2(src, dst)
             restored += 1
         except (OSError, PermissionError) as exc:
+            failed += 1
             logger.error("Failed to restore %s: %s", rel, exc)
 
     logger.info("Restored %d files from snapshot %s", restored, snapshot_id)
-    return restored > 0
+    return restored > 0 and failed == 0
 
 
 # Relative path of the cron job database inside HERMES_HOME. Kept in sync with
