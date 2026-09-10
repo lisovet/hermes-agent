@@ -1098,6 +1098,12 @@ class TestSafeCopyDb:
         clock = iter((100.0, 100.5, 101.1))
 
         class FakeSourceConnection:
+            def execute(self, _statement):
+                return self
+
+            def fetchone(self):
+                return ("delete",)
+
             def backup(self, _destination, *, pages, progress, sleep):
                 assert pages > 0
                 assert sleep > 0
@@ -1282,6 +1288,26 @@ class TestQuickSnapshot:
             f"Live connection still sees {len(rows_after)} rows after restore "
             f"(expected 1); the extra row 's2' should have been reverted."
         )
+
+    def test_refused_database_restore_is_not_reported_as_success(self, hermes_home, monkeypatch):
+        import hermes_cli.backup as backup_mod
+
+        snap_id = backup_mod.create_quick_snapshot(hermes_home=hermes_home)
+        with sqlite3.connect(hermes_home / "state.db") as conn:
+            conn.execute("INSERT INTO sessions VALUES ('s2', 'new-data')")
+        monkeypatch.setattr(backup_mod, "_safe_restore_db", lambda src, dst: False)
+
+        assert backup_mod.restore_quick_snapshot(snap_id, hermes_home=hermes_home) is False
+        with sqlite3.connect(hermes_home / "state.db") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 2
+
+    def test_missing_snapshot_file_makes_restore_incomplete(self, hermes_home):
+        from hermes_cli.backup import create_quick_snapshot, restore_quick_snapshot
+
+        snap_id = create_quick_snapshot(hermes_home=hermes_home)
+        (hermes_home / "state-snapshots" / snap_id / "state.db").unlink()
+
+        assert restore_quick_snapshot(snap_id, hermes_home=hermes_home) is False
 
 
 
@@ -1850,7 +1876,6 @@ class TestMemoryProviderExternalPaths:
         assert (restored.stat().st_mode & 0o777) == 0o600
         # External state did NOT leak into HERMES_HOME.
         assert not (hermes_home / "_external").exists()
-
 
 
 
